@@ -875,6 +875,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gemini_compatible_total_reaches_the_ledger_row_without_changing_pricing() {
+        use axum::{Json, Router, routing::post};
+        use zeroclaw_providers::compatible::{AuthStyle, OpenAiCompatibleModelProvider};
+
+        // Gemini's OpenAI-compatible endpoint counts thinking tokens in
+        // `total_tokens` only, so the total exceeds prompt + completion.
+        let app = Router::new().route(
+            "/chat/completions",
+            post(|| async {
+                Json(serde_json::json!({
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hello"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 30,
+                        "total_tokens": 290
+                    }
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind compatible test server");
+        let addr = listener.local_addr().expect("read compatible test address");
+        let server = ::zeroclaw_spawn::spawn!(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve compatible test response");
+        });
+        let gemini = OpenAiCompatibleModelProvider::builder("gemini")
+            .display_name("Gemini")
+            .base_url(&format!("http://{addr}"))
+            .credential(None)
+            .auth_style(AuthStyle::Bearer)
+            .build();
+
+        let workspace = tempfile::TempDir::new().unwrap();
+        let tracker = Arc::new(
+            CostTracker::new(
+                zeroclaw_config::schema::CostConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                workspace.path(),
+            )
+            .unwrap(),
+        );
+        let pricing = Arc::new(HashMap::from([(
+            "custom.gemini".to_string(),
+            HashMap::from([
+                ("gemini-test.input".to_string(), 0.3),
+                ("gemini-test.output".to_string(), 2.5),
+            ]),
+        )]));
+        let context = ToolLoopCostTrackingContext::new(Arc::clone(&tracker), pricing);
+        let messages = vec![ChatMessage::user("hello")];
+        let scope = AccountedChatScope::new();
+
+        TOOL_LOOP_COST_TRACKING_CONTEXT
+            .scope(Some(context), async {
+                scope
+                    .scope(async {
+                        with_exact_dispatch_route(
+                            "custom.gemini".to_string(),
+                            "gemini-test".to_string(),
+                            ProviderDispatch::from_ref(&gemini).chat(
+                                ChatRequest {
+                                    messages: &messages,
+                                    tools: None,
+                                    thinking: None,
+                                },
+                                "gemini-test",
+                                None,
+                            ),
+                        )
+                        .await
+                        .expect("gemini-compatible chat succeeds");
+                    })
+                    .await;
+                let report = scope.take();
+                settle_provider_attempts(report.attempts(), Some(0));
+            })
+            .await;
+        server.abort();
+
+        let records = std::fs::read_to_string(workspace.path().join("state").join("costs.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<zeroclaw_config::cost::types::CostRecord>(line).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), 1);
+        let usage = &records[0].usage;
+        assert_eq!(usage.model, "gemini-test");
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 30);
+        // Computed total and rate-sheet pricing are unchanged; the provider's
+        // own total and the absent reasoning breakdown sit beside them.
+        assert_eq!(usage.total_tokens, 42);
+        let expected_cost = (12.0 * 0.3 + 30.0 * 2.5) / 1_000_000.0;
+        assert!((usage.cost_usd - expected_cost).abs() < 1e-12);
+        assert_eq!(usage.provider_total_tokens, Some(290));
+        assert_eq!(usage.reasoning_tokens, None);
+        assert_eq!(usage.provider_cost_usd, None);
+    }
+
+    #[tokio::test]
     async fn settlement_uses_exact_attempt_routes_models_and_record_order() {
         let workspace = tempfile::TempDir::new().unwrap();
         let tracker = Arc::new(

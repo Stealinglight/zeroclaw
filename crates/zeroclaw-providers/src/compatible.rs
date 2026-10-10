@@ -1968,6 +1968,24 @@ struct UsageInfo {
     /// write-premium spend is visible in logs.
     #[serde(default, deserialize_with = "deserialize_optional_token_count")]
     cache_creation_input_tokens: Option<u64>,
+    /// The provider's own total. Some providers (e.g. Gemini's
+    /// OpenAI-compatible endpoint) count hidden reasoning tokens here and not
+    /// in `completion_tokens`, so it can exceed `prompt_tokens +
+    /// completion_tokens`.
+    #[serde(default, deserialize_with = "deserialize_optional_token_count")]
+    total_tokens: Option<u64>,
+    /// Lenient: a details value of the wrong shape reads as unreported
+    /// instead of failing the whole response.
+    #[serde(default, deserialize_with = "deserialize_optional_completion_details")]
+    completion_tokens_details: Option<CompletionTokensDetails>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct CompletionTokensDetails {
+    /// Explicit reasoning-token count. A breakdown of the completion, kept
+    /// as reported and never added to `completion_tokens`.
+    #[serde(default, deserialize_with = "deserialize_optional_token_count")]
+    reasoning_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -2021,11 +2039,23 @@ impl UsageInfo {
             output_tokens: self.completion_tokens,
             cached_input_tokens,
             cache_creation_input_tokens,
-            reasoning_tokens: None,
-            provider_total_tokens: None,
+            reasoning_tokens: self
+                .completion_tokens_details
+                .and_then(|details| details.reasoning_tokens),
+            provider_total_tokens: self.total_tokens,
             provider_cost_usd: None,
         }
     }
+}
+
+fn deserialize_optional_completion_details<'de, D>(
+    deserializer: D,
+) -> Result<Option<CompletionTokensDetails>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 fn deserialize_optional_token_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -13655,6 +13685,91 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(13313));
         assert_eq!(usage.output_tokens, Some(175));
         assert_eq!(usage.cached_input_tokens, Some(384));
+        // The provider's total and reasoning breakdown are kept as reported;
+        // reasoning is not added to the completion count.
+        assert_eq!(usage.provider_total_tokens, Some(13488));
+        assert_eq!(usage.reasoning_tokens, Some(100));
+    }
+
+    #[test]
+    fn api_response_keeps_a_provider_total_that_exceeds_prompt_plus_completion() {
+        // Gemini's OpenAI-compatible endpoint counts thinking tokens in
+        // `total_tokens` only, with no `completion_tokens_details`.
+        let json = r#"{
+            "choices": [{"message": {"content": "Hello"}}],
+            "usage": {
+                "prompt_tokens": 12,
+                "completion_tokens": 30,
+                "total_tokens": 290
+            }
+        }"#;
+        let resp: ApiChatResponse = serde_json::from_str(json).unwrap();
+        let usage = resp.usage.unwrap().into_provider_usage();
+        assert_eq!(usage.input_tokens, Some(12));
+        assert_eq!(usage.output_tokens, Some(30));
+        assert_eq!(usage.provider_total_tokens, Some(290));
+        assert_eq!(usage.reasoning_tokens, None);
+        assert_eq!(usage.provider_cost_usd, None);
+    }
+
+    #[test]
+    fn api_response_keeps_reported_zero_reasoning_distinct_from_absent() {
+        let json = r#"{
+            "choices": [{"message": {"content": "Hello"}}],
+            "usage": {
+                "prompt_tokens": 5,
+                "completion_tokens": 2,
+                "total_tokens": 7,
+                "completion_tokens_details": {"reasoning_tokens": 0}
+            }
+        }"#;
+        let resp: ApiChatResponse = serde_json::from_str(json).unwrap();
+        let usage = resp.usage.unwrap().into_provider_usage();
+        assert_eq!(usage.reasoning_tokens, Some(0));
+        assert_eq!(usage.provider_total_tokens, Some(7));
+    }
+
+    #[test]
+    fn api_response_ignores_malformed_reported_totals_without_losing_usage() {
+        let json = r#"{
+            "choices": [{"message": {"content": "Hello"}}],
+            "usage": {
+                "prompt_tokens": 5,
+                "completion_tokens": 2,
+                "total_tokens": -1,
+                "completion_tokens_details": {"reasoning_tokens": "many"}
+            }
+        }"#;
+        let resp: ApiChatResponse = serde_json::from_str(json).unwrap();
+        let usage = resp.usage.unwrap().into_provider_usage();
+        assert_eq!(usage.input_tokens, Some(5));
+        assert_eq!(usage.output_tokens, Some(2));
+        assert_eq!(usage.provider_total_tokens, None);
+        assert_eq!(usage.reasoning_tokens, None);
+    }
+
+    #[test]
+    fn api_response_survives_a_completion_details_value_of_the_wrong_shape() {
+        for details in [r#""n/a""#, "[]", "7"] {
+            let json = format!(
+                r#"{{
+                    "choices": [{{"message": {{"content": "Hello"}}}}],
+                    "usage": {{
+                        "prompt_tokens": 5,
+                        "completion_tokens": 2,
+                        "total_tokens": 9,
+                        "completion_tokens_details": {details}
+                    }}
+                }}"#
+            );
+            let resp: ApiChatResponse = serde_json::from_str(&json)
+                .unwrap_or_else(|error| panic!("{details} must not fail the response: {error}"));
+            let usage = resp.usage.unwrap().into_provider_usage();
+            assert_eq!(usage.input_tokens, Some(5), "{details}");
+            assert_eq!(usage.output_tokens, Some(2), "{details}");
+            assert_eq!(usage.provider_total_tokens, Some(9), "{details}");
+            assert_eq!(usage.reasoning_tokens, None, "{details}");
+        }
     }
 
     #[test]
