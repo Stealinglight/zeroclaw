@@ -649,6 +649,9 @@ impl ModelProvider for AzureOpenAiModelProvider {
             output_tokens: u.completion_tokens,
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
         let message = native_response
             .choices
@@ -723,6 +726,9 @@ impl ModelProvider for AzureOpenAiModelProvider {
             output_tokens: u.completion_tokens,
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
         let message = native_response
             .choices

@@ -1869,6 +1869,7 @@ pub(crate) fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<&To
     let Some(usage) = usage else {
         return;
     };
+    let first = total.is_none();
     let accumulated = total.get_or_insert_with(TokenUsage::default);
     for (target, value) in [
         (&mut accumulated.input_tokens, usage.input_tokens),
@@ -1881,6 +1882,13 @@ pub(crate) fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<&To
         if let Some(value) = value {
             *target = Some(target.unwrap_or(0).saturating_add(value));
         }
+    }
+    if first {
+        accumulated.reasoning_tokens = usage.reasoning_tokens;
+        accumulated.provider_total_tokens = usage.provider_total_tokens;
+        accumulated.provider_cost_usd = usage.provider_cost_usd;
+    } else {
+        accumulated.combine_provider_reported(usage);
     }
 }
 
@@ -4293,6 +4301,9 @@ mod tests {
                         output_tokens: Some(3),
                         cached_input_tokens: None,
                         cache_creation_input_tokens: None,
+                        reasoning_tokens: None,
+                        provider_total_tokens: None,
+                        provider_cost_usd: None,
                     })),
                     attempted_candidate: None,
                     attempted_candidate_index: None,
@@ -5398,6 +5409,9 @@ mod tests {
                 output_tokens: Some(5),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             },
             FailureEvents::default(),
             anyhow::Error::new(TerminalProviderTypedError),
@@ -5465,6 +5479,9 @@ mod tests {
                     output_tokens: Some(5),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -5486,6 +5503,9 @@ mod tests {
                     output_tokens: Some(5),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -5533,6 +5553,9 @@ mod tests {
                     output_tokens: Some(5),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -5554,6 +5577,9 @@ mod tests {
                     output_tokens: Some(5),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -8104,6 +8130,9 @@ mod tests {
                 output_tokens: Some(5),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             }),
             false,
             Some(anyhow::Error::msg(
@@ -10859,6 +10888,9 @@ mod tests {
                         output_tokens: Some(5),
                         cached_input_tokens: None,
                         cache_creation_input_tokens: None,
+                        reasoning_tokens: None,
+                        provider_total_tokens: None,
+                        provider_cost_usd: None,
                     })),
                     Err(Self::stream_error()),
                 ])
@@ -11148,6 +11180,9 @@ mod tests {
                         output_tokens: Some(3),
                         cached_input_tokens: Some(1),
                         cache_creation_input_tokens: None,
+                        reasoning_tokens: None,
+                        provider_total_tokens: None,
+                        provider_cost_usd: None,
                     })),
                     attempted_candidate: None,
                     attempted_candidate_index: None,
@@ -12424,6 +12459,7 @@ mod tests {
                     output_tokens: Some(3),
                     cached_input_tokens: Some(1),
                     cache_creation_input_tokens: None,
+                    ..
                 })
             }
         ));
@@ -12514,6 +12550,7 @@ mod tests {
                 output_tokens: Some(3),
                 cached_input_tokens: Some(1),
                 cache_creation_input_tokens: None,
+                ..
             })
         ));
         let rejected = error
@@ -14024,5 +14061,46 @@ mod tests {
             "ReliableModelProvider must not surface as model_provider_type=reliable",
         );
         zeroclaw_log::clear_broadcast_hook();
+    }
+
+    #[test]
+    fn accumulate_usage_carries_provider_reported_fields_only_when_every_attempt_reported() {
+        let attempt = |reasoning: Option<u64>, total: Option<u64>, cost: Option<f64>| TokenUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(20),
+            reasoning_tokens: reasoning,
+            provider_total_tokens: total,
+            provider_cost_usd: cost,
+            ..TokenUsage::default()
+        };
+
+        let mut total = None;
+        accumulate_usage(&mut total, Some(&attempt(Some(30), Some(150), Some(0.01))));
+        let seeded = total.as_ref().expect("first attempt seeds the total");
+        assert_eq!(seeded.reasoning_tokens, Some(30));
+        assert_eq!(seeded.provider_total_tokens, Some(150));
+        assert_eq!(seeded.provider_cost_usd, Some(0.01));
+
+        accumulate_usage(&mut total, Some(&attempt(Some(0), Some(120), Some(0.02))));
+        let summed = total.as_ref().unwrap();
+        assert_eq!(summed.input_tokens, Some(200));
+        assert_eq!(summed.reasoning_tokens, Some(30));
+        assert_eq!(summed.provider_total_tokens, Some(270));
+        assert!((summed.provider_cost_usd.unwrap() - 0.03).abs() < 1e-12);
+
+        // An attempt with no usage report contributes to neither the token
+        // counts nor the provider-reported values, so both keep describing
+        // the same attempts.
+        accumulate_usage(&mut total, None);
+        let unchanged = total.as_ref().unwrap();
+        assert_eq!(unchanged.input_tokens, Some(200));
+        assert_eq!(unchanged.provider_total_tokens, Some(270));
+
+        accumulate_usage(&mut total, Some(&attempt(None, None, None)));
+        let partial = total.as_ref().unwrap();
+        assert_eq!(partial.input_tokens, Some(300));
+        assert_eq!(partial.reasoning_tokens, None);
+        assert_eq!(partial.provider_total_tokens, None);
+        assert_eq!(partial.provider_cost_usd, None);
     }
 }

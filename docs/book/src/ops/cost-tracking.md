@@ -164,6 +164,21 @@ Each `TokenUsage` record carries two pricing-provenance fields:
 - `pricing_available`: compatibility summary of that provenance. New records
   set it to `false` when `unpriced_tokens > 0`.
 
+Each record can also carry three provider-reported values, kept verbatim next
+to the computed ones and written only when the provider reported them:
+
+- `reasoning_tokens`: an explicit reasoning-token count. It is a breakdown,
+  never added to `output_tokens` or `total_tokens`.
+- `provider_total_tokens`: the provider's own total. It can exceed
+  `total_tokens` (input + output) when the provider counts hidden reasoning
+  tokens in its total only.
+- `provider_cost_usd`: the spend the provider reported. `cost_usd` is still
+  computed from the rate sheet.
+
+An absent field means the provider did not report the value; a reported zero
+is written as `0`. Rows written before these fields existed read them as
+absent.
+
 Ledger rows written before these fields existed deserialize with
 `pricing_available = true` and `unpriced_tokens = 0`. Zero spend on a legacy
 row therefore does **not** prove that historical pricing was available; the

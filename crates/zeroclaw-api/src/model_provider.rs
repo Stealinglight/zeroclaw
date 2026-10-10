@@ -173,6 +173,52 @@ pub struct TokenUsage {
     /// `prompt_tokens_details.cache_creation_input_tokens`). Providers
     /// bill these at a premium over the plain input rate.
     pub cache_creation_input_tokens: Option<u64>,
+    /// Reasoning (hidden thinking) tokens the provider reported explicitly,
+    /// e.g. OpenAI-compatible `completion_tokens_details.reasoning_tokens`.
+    /// Carried as reported; it is not folded into `output_tokens` and is not
+    /// priced from this field. `None` means the provider did not report it,
+    /// which is distinct from a reported `Some(0)`.
+    pub reasoning_tokens: Option<u64>,
+    /// The provider's own total for the request (e.g. OpenAI-compatible
+    /// `total_tokens`), kept verbatim. It may exceed `input_tokens +
+    /// output_tokens` when the provider counts hidden reasoning tokens in the
+    /// total only. `None` means not reported.
+    pub provider_total_tokens: Option<u64>,
+    /// Spend the provider reported for the request in USD (e.g. OpenRouter
+    /// `usage.cost`), kept verbatim. Rate-sheet pricing does not read it.
+    /// `None` means not reported.
+    pub provider_cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    /// Fold another attempt's provider-reported values (`reasoning_tokens`,
+    /// `provider_total_tokens`, `provider_cost_usd`) into this one.
+    ///
+    /// A combined value is known only when both sides reported it. Summing
+    /// over just the attempts that did would turn a missing report into an
+    /// under-count that reads like a measurement, so any missing side (or an
+    /// overflowing or non-finite sum) leaves the combined value `None`.
+    /// Reported zeros are kept as `Some(0)`.
+    ///
+    /// The combined values cover the same attempts as the combined token
+    /// counts: an attempt that reported no usage at all contributes to
+    /// neither, so `provider_total_tokens` stays comparable with
+    /// `input_tokens + output_tokens`.
+    pub fn combine_provider_reported(&mut self, next: &Self) {
+        self.reasoning_tokens = self
+            .reasoning_tokens
+            .zip(next.reasoning_tokens)
+            .and_then(|(a, b)| a.checked_add(b));
+        self.provider_total_tokens = self
+            .provider_total_tokens
+            .zip(next.provider_total_tokens)
+            .and_then(|(a, b)| a.checked_add(b));
+        self.provider_cost_usd = self
+            .provider_cost_usd
+            .zip(next.provider_cost_usd)
+            .map(|(a, b)| a + b)
+            .filter(|sum| sum.is_finite());
+    }
 }
 
 /// An LLM response that may contain text, tool calls, or both.
@@ -1447,5 +1493,61 @@ mod thinking_display_tests {
             !json.contains("display"),
             "expected display field to be omitted, got: {json}"
         );
+    }
+}
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::TokenUsage;
+
+    fn reported(reasoning: u64, total: u64, cost: f64) -> TokenUsage {
+        TokenUsage {
+            reasoning_tokens: Some(reasoning),
+            provider_total_tokens: Some(total),
+            provider_cost_usd: Some(cost),
+            ..TokenUsage::default()
+        }
+    }
+
+    #[test]
+    fn combine_provider_reported_sums_when_both_sides_reported() {
+        let mut combined = reported(40, 140, 0.25);
+        combined.combine_provider_reported(&reported(10, 60, 0.5));
+        assert_eq!(combined.reasoning_tokens, Some(50));
+        assert_eq!(combined.provider_total_tokens, Some(200));
+        assert_eq!(combined.provider_cost_usd, Some(0.75));
+    }
+
+    #[test]
+    fn combine_provider_reported_keeps_reported_zero_distinct_from_missing() {
+        let mut combined = reported(0, 0, 0.0);
+        combined.combine_provider_reported(&reported(0, 0, 0.0));
+        assert_eq!(combined.reasoning_tokens, Some(0));
+        assert_eq!(combined.provider_total_tokens, Some(0));
+        assert_eq!(combined.provider_cost_usd, Some(0.0));
+    }
+
+    #[test]
+    fn combine_provider_reported_is_unknown_when_any_side_is_missing() {
+        let mut combined = reported(40, 140, 0.25);
+        combined.combine_provider_reported(&TokenUsage::default());
+        assert_eq!(combined.reasoning_tokens, None);
+        assert_eq!(combined.provider_total_tokens, None);
+        assert_eq!(combined.provider_cost_usd, None);
+
+        let mut combined = TokenUsage::default();
+        combined.combine_provider_reported(&reported(10, 60, 0.5));
+        assert_eq!(combined.reasoning_tokens, None);
+        assert_eq!(combined.provider_total_tokens, None);
+        assert_eq!(combined.provider_cost_usd, None);
+    }
+
+    #[test]
+    fn combine_provider_reported_drops_overflowing_or_non_finite_sums() {
+        let mut combined = reported(u64::MAX, u64::MAX, f64::MAX);
+        combined.combine_provider_reported(&reported(1, 1, f64::MAX));
+        assert_eq!(combined.reasoning_tokens, None);
+        assert_eq!(combined.provider_total_tokens, None);
+        assert_eq!(combined.provider_cost_usd, None);
     }
 }

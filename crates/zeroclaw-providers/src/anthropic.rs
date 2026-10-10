@@ -2110,6 +2110,9 @@ impl AnthropicModelProvider {
                 output_tokens: usage.output_tokens,
                 cached_input_tokens: usage.cache_read_input_tokens,
                 cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             }
         })
     }
@@ -2712,6 +2715,9 @@ impl AnthropicModelProvider {
                                 output_tokens,
                                 cached_input_tokens,
                                 cache_creation_input_tokens,
+                                reasoning_tokens: None,
+                                provider_total_tokens: None,
+                                provider_cost_usd: None,
                             })
                         } else {
                             None
@@ -2796,6 +2802,9 @@ impl AnthropicModelProvider {
                                 output_tokens,
                                 cached_input_tokens,
                                 cache_creation_input_tokens,
+                                reasoning_tokens: None,
+                                provider_total_tokens: None,
+                                provider_cost_usd: None,
                             })))
                             .await;
                     }
@@ -10396,6 +10405,7 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usag
                     output_tokens: Some(0),
                     cached_input_tokens: Some(100),
                     cache_creation_input_tokens: Some(50),
+                    ..
                 })
             }
         ));

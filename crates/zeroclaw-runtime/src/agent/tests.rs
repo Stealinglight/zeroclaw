@@ -944,6 +944,9 @@ async fn turn_rejects_think_tag_only_response_and_records_usage() {
             output_tokens: Some(5),
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         }),
         reasoning_content: None,
     }]));

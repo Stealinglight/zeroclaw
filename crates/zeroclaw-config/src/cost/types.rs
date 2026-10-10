@@ -23,6 +23,20 @@ pub struct TokenUsage {
     pub cache_creation_input_tokens: u64,
     /// Total tokens (input + output, ignoring the cached subset).
     pub total_tokens: u64,
+    /// Reasoning tokens the provider reported explicitly. Informational: it
+    /// is not added to `output_tokens` or `total_tokens` and is not priced
+    /// separately from this field.
+    /// Absent when the provider did not report it; a reported zero is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// The provider's own reported total for the request, kept verbatim next
+    /// to the computed `total_tokens`. Absent when not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_total_tokens: Option<u64>,
+    /// Spend the provider reported in USD, kept verbatim next to the
+    /// rate-sheet `cost_usd`. Absent when not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_cost_usd: Option<f64>,
     /// Calculated cost in USD
     pub cost_usd: f64,
     /// Token-bearing dimensions that had no valid resolved price when this
@@ -166,6 +180,9 @@ impl TokenUsage {
             cached_input_tokens,
             cache_creation_input_tokens,
             total_tokens,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
             cost_usd,
             unpriced_tokens: 0,
             pricing_available: true,
@@ -550,6 +567,67 @@ mod tests {
         assert!(json.contains("cache_creation_input_tokens"));
         let parsed: CostRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.usage.cache_creation_input_tokens, 300);
+    }
+
+    #[test]
+    fn provider_reported_fields_roundtrip_through_the_ledger_json() {
+        let usage = TokenUsage {
+            reasoning_tokens: Some(64),
+            provider_total_tokens: Some(1_764),
+            provider_cost_usd: Some(0.0042),
+            ..TokenUsage::new("test/model", 1_200, 500, 0, 1.0, 2.0, 0.0)
+        };
+        let record = CostRecord::new("session-123", usage);
+        let json = serde_json::to_string(&record).unwrap();
+        let parsed: CostRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.usage.reasoning_tokens, Some(64));
+        assert_eq!(parsed.usage.provider_total_tokens, Some(1_764));
+        assert_eq!(parsed.usage.provider_cost_usd, Some(0.0042));
+        // The computed total and the rate-sheet cost are untouched.
+        assert_eq!(parsed.usage.total_tokens, 1_700);
+        let expected_cost = (1_200.0 * 1.0 + 500.0 * 2.0) / 1_000_000.0;
+        assert!((parsed.usage.cost_usd - expected_cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn provider_reported_zero_survives_the_ledger_json() {
+        let usage = TokenUsage {
+            reasoning_tokens: Some(0),
+            provider_total_tokens: Some(0),
+            provider_cost_usd: Some(0.0),
+            ..TokenUsage::new("test/model", 10, 5, 0, 0.0, 0.0, 0.0)
+        };
+        let json = serde_json::to_string(&CostRecord::new("session-123", usage)).unwrap();
+        let parsed: CostRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.usage.reasoning_tokens, Some(0));
+        assert_eq!(parsed.usage.provider_total_tokens, Some(0));
+        assert_eq!(parsed.usage.provider_cost_usd, Some(0.0));
+    }
+
+    #[test]
+    fn unreported_provider_fields_are_not_written_and_old_rows_read_as_missing() {
+        let usage = TokenUsage::new("test/model", 10, 5, 0, 1.0, 2.0, 0.0);
+        let json = serde_json::to_string(&CostRecord::new("session-123", usage)).unwrap();
+        assert!(!json.contains("reasoning_tokens"));
+        assert!(!json.contains("provider_total_tokens"));
+        assert!(!json.contains("provider_cost_usd"));
+
+        let old_row = r#"{
+            "id": "rec-1",
+            "usage": {
+                "model": "test/model",
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "cost_usd": 0.001,
+                "timestamp": "2026-06-30T00:00:00Z"
+            },
+            "session_id": "session-123"
+        }"#;
+        let parsed: CostRecord = serde_json::from_str(old_row).unwrap();
+        assert_eq!(parsed.usage.reasoning_tokens, None);
+        assert_eq!(parsed.usage.provider_total_tokens, None);
+        assert_eq!(parsed.usage.provider_cost_usd, None);
     }
 
     #[test]

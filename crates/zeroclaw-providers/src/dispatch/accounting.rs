@@ -536,6 +536,9 @@ pub(crate) fn current_billable_usage() -> Option<TokenUsage> {
                         output_tokens: Some(output),
                         cached_input_tokens: Some(cached),
                         cache_creation_input_tokens: Some(creation),
+                        reasoning_tokens: usage.reasoning_tokens,
+                        provider_total_tokens: usage.provider_total_tokens,
+                        provider_cost_usd: usage.provider_cost_usd,
                     };
                     match &mut total {
                         Some(total) => {
@@ -545,6 +548,7 @@ pub(crate) fn current_billable_usage() -> Option<TokenUsage> {
                                 total.cached_input_tokens?.checked_add(cached);
                             total.cache_creation_input_tokens =
                                 total.cache_creation_input_tokens?.checked_add(creation);
+                            total.combine_provider_reported(&next);
                         }
                         None => total = Some(next),
                     }
@@ -609,6 +613,9 @@ mod tests {
                 output_tokens: None,
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             })),
             AttemptUsageOutcome::Missing
         ));
@@ -618,6 +625,9 @@ mod tests {
                 output_tokens: Some(0),
                 cached_input_tokens: Some(0),
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             })),
             AttemptUsageOutcome::Complete(_)
         ));
@@ -627,6 +637,9 @@ mod tests {
                 output_tokens: Some(1),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             })),
             AttemptUsageOutcome::Invalid {
                 reason: InvalidUsageReason::MissingInput,
@@ -639,6 +652,9 @@ mod tests {
                 output_tokens: Some(1),
                 cached_input_tokens: Some(2),
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             })),
             AttemptUsageOutcome::Invalid {
                 reason: InvalidUsageReason::CachedInputExceedsInput,
@@ -651,12 +667,57 @@ mod tests {
                 output_tokens: Some(1),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             })),
             AttemptUsageOutcome::Invalid {
                 reason: InvalidUsageReason::TotalOverflow,
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn current_billable_usage_combines_provider_reported_values_across_attempts() {
+        fn response(total: Option<u64>, reasoning: Option<u64>) -> ChatResponse {
+            ChatResponse {
+                text: Some("ok".to_string()),
+                tool_calls: Vec::new(),
+                usage: Some(TokenUsage {
+                    input_tokens: Some(10),
+                    output_tokens: Some(2),
+                    reasoning_tokens: reasoning,
+                    provider_total_tokens: total,
+                    ..TokenUsage::default()
+                }),
+                reasoning_content: None,
+            }
+        }
+
+        let collector = CallAccountingCollector::default();
+        let (both_reported, one_missing) = collector
+            .scope(async {
+                let finish = |response: &ChatResponse| {
+                    AttemptLease::begin("configured.provider".to_string(), "model".to_string())
+                        .expect("scoped poll creates a lease")
+                        .finish_response(response);
+                };
+                finish(&response(Some(20), Some(0)));
+                finish(&response(Some(30), Some(4)));
+                let both_reported = current_billable_usage().expect("two billable attempts");
+                finish(&response(None, None));
+                let one_missing = current_billable_usage().expect("three billable attempts");
+                (both_reported, one_missing)
+            })
+            .await;
+
+        assert_eq!(both_reported.input_tokens, Some(20));
+        assert_eq!(both_reported.provider_total_tokens, Some(50));
+        assert_eq!(both_reported.reasoning_tokens, Some(4));
+        assert_eq!(one_missing.input_tokens, Some(30));
+        assert_eq!(one_missing.provider_total_tokens, None);
+        assert_eq!(one_missing.reasoning_tokens, None);
     }
 
     #[tokio::test]
@@ -681,6 +742,9 @@ mod tests {
             output_tokens: Some(2),
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
         assert!(collector.close().0.is_empty());
     }
@@ -699,6 +763,9 @@ mod tests {
             output_tokens: Some(2),
             cached_input_tokens: Some(1),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
 
         let (report, _) = collector.close();
@@ -710,6 +777,7 @@ mod tests {
                     output_tokens: Some(2),
                     cached_input_tokens: Some(1),
                     cache_creation_input_tokens: None,
+                    ..
                 })
             }
         ));
@@ -729,6 +797,9 @@ mod tests {
             output_tokens: Some(2),
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
 
         let (report, _) = collector.close();
@@ -751,6 +822,9 @@ mod tests {
                     output_tokens: Some(2),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 };
                 lease.observe_stream_usage(invalid.clone());
                 lease.set_unknown();
@@ -804,6 +878,9 @@ mod tests {
             output_tokens: Some(2),
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
 
         let (report, _) = collector.close();
@@ -825,12 +902,18 @@ mod tests {
             output_tokens: Some(2),
             cached_input_tokens: Some(1),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
         lease.observe_stream_usage(TokenUsage {
             input_tokens: Some(15),
             output_tokens: Some(3),
             cached_input_tokens: Some(2),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
 
         let (report, _) = collector.close();
@@ -842,6 +925,7 @@ mod tests {
                     output_tokens: Some(3),
                     cached_input_tokens: Some(2),
                     cache_creation_input_tokens: None,
+                    ..
                 })
             }
         ));
@@ -863,6 +947,9 @@ mod tests {
             output_tokens: Some(1),
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         });
 
         assert!(matches!(
@@ -917,6 +1004,9 @@ mod tests {
                 output_tokens: Some(1),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             });
         });
 

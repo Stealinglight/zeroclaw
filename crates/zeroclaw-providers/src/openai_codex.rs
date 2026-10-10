@@ -630,6 +630,9 @@ pub(crate) fn parse_responses_usage(usage: Option<&Value>) -> Option<TokenUsage>
             output_tokens,
             cached_input_tokens,
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         },
     )
 }
@@ -1986,6 +1989,7 @@ mod tests {
                 cached_input_tokens: Some(45),
                 cache_creation_input_tokens: None,
                 output_tokens: Some(30),
+                ..
             })]
         ));
         assert_eq!(

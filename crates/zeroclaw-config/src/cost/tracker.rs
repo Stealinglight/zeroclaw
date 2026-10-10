@@ -1584,6 +1584,9 @@ mod tests {
             pricing_available: true,
             unpriced_tokens: 0,
             timestamp,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
         CostRecord::with_attribution(
             "fixture-session",
@@ -1609,6 +1612,9 @@ mod tests {
             pricing_available: false,
             unpriced_tokens,
             timestamp,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
         CostRecord::with_attribution(
             "fixture-session",
@@ -1742,6 +1748,9 @@ mod tests {
             pricing_available: true,
             unpriced_tokens: 0,
             timestamp: Utc::now(),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let error = tracker

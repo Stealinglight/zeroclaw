@@ -17898,6 +17898,9 @@ command = "rm independent-delegate-marker"
             cached_input_tokens: None,
             cache_creation_input_tokens: None,
             output_tokens: Some(200),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let parent_ctx =
@@ -19281,6 +19284,9 @@ command = "rm independent-delegate-marker"
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
                     output_tokens: Some(200),
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -19400,6 +19406,9 @@ command = "rm independent-delegate-marker"
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
                     output_tokens: Some(200),
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })

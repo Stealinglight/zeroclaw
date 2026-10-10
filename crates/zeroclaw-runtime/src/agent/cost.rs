@@ -444,6 +444,12 @@ fn price_usage(
         rates.cache_write_per_mtok.unwrap_or(0.0),
         rates.output_per_mtok.unwrap_or(0.0),
     );
+    let cost_usage = CostTokenUsage {
+        reasoning_tokens: usage.reasoning_tokens,
+        provider_total_tokens: usage.provider_total_tokens,
+        provider_cost_usd: usage.provider_cost_usd,
+        ..cost_usage
+    };
     Some((cost_usage, unpriced))
 }
 
@@ -793,6 +799,9 @@ mod tests {
             output_tokens: Some(20),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let (_, cost_usd) = tokio::runtime::Runtime::new()
@@ -810,6 +819,59 @@ mod tests {
             serde_json::from_str(stored.lines().next().expect("one record")).unwrap();
         assert!(record.usage.pricing_available);
         assert_eq!(record.usage.unpriced_tokens, 0);
+    }
+
+    #[tokio::test]
+    async fn provider_reported_usage_reaches_the_ledger_row_without_changing_pricing() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let tracker = Arc::new(
+            CostTracker::new(
+                zeroclaw_config::schema::CostConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                workspace.path(),
+            )
+            .unwrap(),
+        );
+        let context = ToolLoopCostTrackingContext::new(
+            Arc::clone(&tracker),
+            Arc::new(HashMap::from([(
+                "configured".to_string(),
+                HashMap::from([
+                    ("reporting-model.input".to_string(), 2.0),
+                    ("reporting-model.output".to_string(), 8.0),
+                ]),
+            )])),
+        );
+        let usage = zeroclaw_providers::traits::TokenUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(20),
+            reasoning_tokens: Some(0),
+            provider_total_tokens: Some(180),
+            provider_cost_usd: Some(0.5),
+            ..Default::default()
+        };
+
+        let (total_tokens, cost_usd) = TOOL_LOOP_COST_TRACKING_CONTEXT
+            .scope(Some(context), async {
+                record_tool_loop_cost_usage("configured", "reporting-model", &usage)
+            })
+            .await
+            .expect("usage is recorded");
+
+        let expected_cost = (100.0 * 2.0 + 20.0 * 8.0) / 1_000_000.0;
+        assert_eq!(total_tokens, 120);
+        assert!((cost_usd - expected_cost).abs() < 1e-12);
+        let stored = std::fs::read_to_string(workspace.path().join("state").join("costs.jsonl"))
+            .expect("costs.jsonl should be written");
+        let record: zeroclaw_config::cost::types::CostRecord =
+            serde_json::from_str(stored.lines().next().expect("one record")).unwrap();
+        assert_eq!(record.usage.total_tokens, 120);
+        assert!((record.usage.cost_usd - expected_cost).abs() < 1e-12);
+        assert_eq!(record.usage.reasoning_tokens, Some(0));
+        assert_eq!(record.usage.provider_total_tokens, Some(180));
+        assert_eq!(record.usage.provider_cost_usd, Some(0.5));
     }
 
     #[tokio::test]
@@ -1033,6 +1095,9 @@ mod tests {
                     output_tokens: Some(0),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -1079,6 +1144,9 @@ mod tests {
                     output_tokens: Some(0),
                     cached_input_tokens: None,
                     cache_creation_input_tokens: None,
+                    reasoning_tokens: None,
+                    provider_total_tokens: None,
+                    provider_cost_usd: None,
                 }),
                 reasoning_content: None,
             })
@@ -1634,6 +1702,9 @@ mod tests {
             output_tokens: Some(200),
             cached_input_tokens: Some(4_000),
             cache_creation_input_tokens: Some(1_000),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1679,6 +1750,9 @@ mod tests {
             output_tokens: Some(200),
             cached_input_tokens: Some(4_000),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1734,6 +1808,9 @@ mod tests {
             output_tokens: Some(200),
             cached_input_tokens: Some(4_000),
             cache_creation_input_tokens: Some(1_000),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1780,6 +1857,9 @@ mod tests {
             output_tokens: Some(200),
             cached_input_tokens: Some(4_000),
             cache_creation_input_tokens: Some(1_000),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1850,6 +1930,9 @@ mod tests {
             output_tokens: Some(500),
             cached_input_tokens: Some(200),
             cache_creation_input_tokens: Some(300),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let (_, cost_usd) = tokio::runtime::Runtime::new()
@@ -1893,6 +1976,9 @@ mod tests {
             output_tokens: Some(500),
             cached_input_tokens: Some(200),
             cache_creation_input_tokens: Some(300),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
         let live = ModelRates {
             cache_write_per_mtok: Some(12.5),
@@ -1944,6 +2030,9 @@ mod tests {
             output_tokens: Some(50),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -2020,6 +2109,9 @@ mod tests {
             output_tokens: Some(20),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -2074,6 +2166,9 @@ mod tests {
             output_tokens: Some(0),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let result = tokio::runtime::Runtime::new()
@@ -2124,6 +2219,9 @@ mod tests {
             output_tokens: Some(200),
             cached_input_tokens: Some(4_000),
             cache_creation_input_tokens: Some(1_000),
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -2156,12 +2254,18 @@ mod tests {
             output_tokens: Some(5),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
         let accepted = zeroclaw_providers::traits::TokenUsage {
             input_tokens: Some(80),
             output_tokens: Some(7),
             cached_input_tokens: Some(0),
             cache_creation_input_tokens: None,
+            reasoning_tokens: None,
+            provider_total_tokens: None,
+            provider_cost_usd: None,
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(TOOL_LOOP_TURN_USAGE.scope(

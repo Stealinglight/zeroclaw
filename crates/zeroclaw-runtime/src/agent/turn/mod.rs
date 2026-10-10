@@ -5725,6 +5725,9 @@ mod active_route_context_tests {
                 output_tokens: Some(100),
                 cached_input_tokens: None,
                 cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+                provider_total_tokens: None,
+                provider_cost_usd: None,
             }),
             reasoning_content: None,
         };

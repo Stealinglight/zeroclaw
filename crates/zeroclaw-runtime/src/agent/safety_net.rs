@@ -80,6 +80,9 @@ fn token_usage(input: u64, output: u64) -> TokenUsage {
         cached_input_tokens: None,
         cache_creation_input_tokens: None,
         output_tokens: Some(output),
+        reasoning_tokens: None,
+        provider_total_tokens: None,
+        provider_cost_usd: None,
     }
 }
 
