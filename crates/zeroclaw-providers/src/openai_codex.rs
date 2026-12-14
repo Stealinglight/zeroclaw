@@ -623,16 +623,27 @@ pub(crate) fn parse_responses_usage(usage: Option<&Value>) -> Option<TokenUsage>
         .and_then(Value::as_object)
         .and_then(|details| details.get("cached_tokens"))
         .and_then(Value::as_u64);
+    let reasoning_tokens = usage
+        .get("output_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|details| details.get("reasoning_tokens"))
+        .and_then(Value::as_u64);
+    let provider_total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
 
-    (input_tokens.is_some() || output_tokens.is_some() || cached_input_tokens.is_some()).then_some(
-        TokenUsage {
-            input_tokens,
-            output_tokens,
-            cached_input_tokens,
-            cache_creation_input_tokens: None,
-            ..Default::default()
-        },
-    )
+    (input_tokens.is_some()
+        || output_tokens.is_some()
+        || cached_input_tokens.is_some()
+        || reasoning_tokens.is_some()
+        || provider_total_tokens.is_some())
+    .then_some(TokenUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens: None,
+        reasoning_tokens,
+        provider_total_tokens,
+        ..Default::default()
+    })
 }
 
 fn record_responses_output_item(state: &mut ResponsesStreamState, item: Value) {
@@ -1957,6 +1968,9 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(120));
         assert_eq!(usage.cached_input_tokens, Some(45));
         assert_eq!(usage.output_tokens, Some(30));
+        assert_eq!(usage.reasoning_tokens, None);
+        assert_eq!(usage.provider_total_tokens, None);
+        assert_eq!(usage.provider_cost_usd, None);
 
         let partial = parse_responses_usage(Some(&serde_json::json!({
             "input_tokens": "not-a-number",
@@ -1972,10 +1986,127 @@ mod tests {
     }
 
     #[test]
+    fn parses_responses_usage_preserves_provider_totals_and_reasoning() {
+        let usage = parse_responses_usage(Some(&serde_json::json!({
+            "input_tokens": 120,
+            "input_tokens_details": {"cached_tokens": 45},
+            "output_tokens": 30,
+            "output_tokens_details": {"reasoning_tokens": 25},
+            "total_tokens": 175,
+            "cost": 0.0123
+        })))
+        .expect("provider-reported counts should survive independently");
+
+        assert_eq!(usage.input_tokens, Some(120));
+        assert_eq!(usage.cached_input_tokens, Some(45));
+        assert_eq!(usage.output_tokens, Some(30));
+        assert_eq!(usage.reasoning_tokens, Some(25));
+        assert_eq!(usage.provider_total_tokens, Some(175));
+        assert_eq!(usage.cache_creation_input_tokens, None);
+        assert_eq!(usage.provider_cost_usd, None);
+    }
+
+    #[test]
+    fn parses_responses_usage_preserves_metadata_only_counts_including_zero() {
+        for count in [0, 19, u64::MAX] {
+            for (wire, expected_total, expected_reasoning) in [
+                (
+                    serde_json::json!({"total_tokens": count}),
+                    Some(count),
+                    None,
+                ),
+                (
+                    serde_json::json!({"output_tokens_details": {"reasoning_tokens": count}}),
+                    None,
+                    Some(count),
+                ),
+            ] {
+                let usage = parse_responses_usage(Some(&wire))
+                    .expect("a reported count, including zero, is not missing usage");
+                assert_eq!(usage.provider_total_tokens, expected_total);
+                assert_eq!(usage.reasoning_tokens, expected_reasoning);
+                assert_eq!(usage.input_tokens, None);
+                assert_eq!(usage.output_tokens, None);
+                assert_eq!(usage.cached_input_tokens, None);
+                assert_eq!(usage.cache_creation_input_tokens, None);
+                assert_eq!(usage.provider_cost_usd, None);
+            }
+        }
+    }
+
+    #[test]
+    fn parses_responses_usage_ignores_malformed_reasoning_details() {
+        for details in [
+            serde_json::json!(null),
+            serde_json::json!("n/a"),
+            serde_json::json!([]),
+            serde_json::json!(7),
+            serde_json::json!(true),
+            serde_json::json!({}),
+        ] {
+            let wire = serde_json::json!({
+                "input_tokens": 10,
+                "output_tokens": 2,
+                "total_tokens": 27,
+                "output_tokens_details": details
+            });
+            let usage = parse_responses_usage(Some(&wire))
+                .expect("malformed details must not discard valid counts");
+            assert_eq!(usage.input_tokens, Some(10));
+            assert_eq!(usage.output_tokens, Some(2));
+            assert_eq!(usage.provider_total_tokens, Some(27));
+            assert_eq!(usage.reasoning_tokens, None);
+            assert!(
+                parse_responses_usage(Some(&serde_json::json!({
+                    "output_tokens_details": details
+                })))
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn parses_responses_usage_ignores_invalid_optional_counts() {
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("12"),
+            serde_json::json!(true),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            for (total, reasoning, expected_total, expected_reasoning) in [
+                (invalid.clone(), serde_json::json!(5), None, Some(5)),
+                (serde_json::json!(17), invalid.clone(), Some(17), None),
+            ] {
+                let usage = parse_responses_usage(Some(&serde_json::json!({
+                    "input_tokens": 10,
+                    "output_tokens": 2,
+                    "total_tokens": total,
+                    "output_tokens_details": {"reasoning_tokens": reasoning}
+                })))
+                .expect("valid siblings must survive an invalid count");
+                assert_eq!(usage.input_tokens, Some(10));
+                assert_eq!(usage.output_tokens, Some(2));
+                assert_eq!(usage.provider_total_tokens, expected_total);
+                assert_eq!(usage.reasoning_tokens, expected_reasoning);
+            }
+            assert!(
+                parse_responses_usage(Some(&serde_json::json!({
+                    "total_tokens": invalid,
+                    "output_tokens_details": {"reasoning_tokens": invalid}
+                })))
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn completed_stream_event_emits_authoritative_usage() {
         let mut state = ResponsesStreamState::default();
         let events = process_sse_chunk(
-            "data: {\"type\":\"response.completed\",\"response\":{\"output_text\":\"done\",\"usage\":{\"input_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":45},\"output_tokens\":30}}}",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output_text\":\"done\",\"usage\":{\"input_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":45},\"output_tokens\":30,\"total_tokens\":150,\"output_tokens_details\":{\"reasoning_tokens\":12}}}}",
             &mut state,
         )
         .expect("completed event should parse");
@@ -1987,12 +2118,28 @@ mod tests {
                 cached_input_tokens: Some(45),
                 cache_creation_input_tokens: None,
                 output_tokens: Some(30),
+                provider_total_tokens: Some(150),
+                reasoning_tokens: Some(12),
                 ..
             })]
         ));
         assert_eq!(
             state.usage.as_ref().and_then(|usage| usage.input_tokens),
             Some(120)
+        );
+        assert_eq!(
+            state
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.provider_total_tokens),
+            Some(150)
+        );
+        assert_eq!(
+            state
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.reasoning_tokens),
+            Some(12)
         );
     }
 
@@ -2046,7 +2193,9 @@ mod tests {
                 "usage": {
                     "input_tokens": 120,
                     "input_tokens_details": {"cached_tokens": 45},
-                    "output_tokens": 30
+                    "output_tokens": 30,
+                    "total_tokens": 150,
+                    "output_tokens_details": {"reasoning_tokens": 12}
                 }
             }))])
             .await;
@@ -2071,6 +2220,8 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(120));
         assert_eq!(usage.cached_input_tokens, Some(45));
         assert_eq!(usage.output_tokens, Some(30));
+        assert_eq!(usage.provider_total_tokens, Some(150));
+        assert_eq!(usage.reasoning_tokens, Some(12));
         server_handle.abort();
     }
 

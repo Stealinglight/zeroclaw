@@ -1695,9 +1695,11 @@ mod tests {
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (total_tokens, cost_usd) = runtime
-            .block_on(TOOL_LOOP_COST_TRACKING_CONTEXT.scope(Some(ctx), async {
-                record_tool_loop_cost_usage("deepseek", "deepseek-chat", &usage)
-            }))
+            .block_on(
+                TOOL_LOOP_COST_TRACKING_CONTEXT.scope(Some(ctx.clone()), async {
+                    record_tool_loop_cost_usage("deepseek", "deepseek-chat", &usage)
+                }),
+            )
             .expect("cost usage");
 
         let expected = (1_000.0 * 0.27 / 1_000_000.0)
@@ -1715,6 +1717,25 @@ mod tests {
         assert_eq!(record.usage.reasoning_tokens, Some(0));
         assert_eq!(record.usage.provider_total_tokens, Some(5_350));
         assert_eq!(record.usage.provider_cost_usd, Some(0.0123));
+
+        runtime.block_on(TOOL_LOOP_COST_TRACKING_CONTEXT.scope(Some(ctx), async {
+            let mut with_reasoning = usage.clone();
+            with_reasoning.reasoning_tokens = Some(150);
+            let (priced, _) = price_usage("deepseek", "deepseek-chat", &with_reasoning, None)
+                .expect("nonzero reasoning must not change rate-sheet pricing");
+            assert_eq!(priced.output_tokens, 200);
+            assert_eq!(priced.total_tokens, 5_200);
+            assert!((priced.cost_usd - expected).abs() < 1e-12);
+            assert_eq!(priced.reasoning_tokens, Some(150));
+            assert_eq!(priced.provider_total_tokens, Some(5_350));
+            assert_eq!(priced.provider_cost_usd, Some(0.0123));
+
+            with_reasoning.input_tokens = None;
+            with_reasoning.output_tokens = None;
+            with_reasoning.cached_input_tokens = None;
+            with_reasoning.cache_creation_input_tokens = None;
+            assert!(price_usage("deepseek", "deepseek-chat", &with_reasoning, None).is_none());
+        }));
 
         // Older ledger rows without the new optional fields remain readable.
         let legacy = r#"{"id":"legacy","usage":{"model":"deepseek-chat","input_tokens":10,"output_tokens":2,"total_tokens":12,"cost_usd":0.0,"timestamp":"2024-01-01T00:00:00Z"},"session_id":"s"}"#;
